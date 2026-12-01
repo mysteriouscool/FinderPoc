@@ -1,4 +1,12 @@
 import {
+  describeSectorRingPath,
+  describeWedgePath,
+  polarToSvg,
+  sectorHeatColor,
+  sectorHeatOpacity,
+  unwrapAngleDeg,
+} from '../radar-display/radar-geometry';
+import {
   angleDiff,
   bearingBetween,
   BearingEstimator,
@@ -125,6 +133,58 @@ describe('BearingEstimator (合成開口セクター方位推定)', () => {
     for (let i = 0; i < 16; i++) {
       expect(sectorOf(sectorCentre(i, 16), 16)).toBe(i);
     }
+  });
+
+  it('集中度が高い鋭いピークは小さいsigma（鋭角）、分散・反射が多い分布は大きいsigma（鈍角）になる', () => {
+    const sharp = new BearingEstimator(16, 5.0);
+    const wide = new BearingEstimator(16, 5.0);
+    const target = toRadians(60);
+    const reflection = toRadians(165);
+
+    for (let deg = 0; deg < 360; deg += 10) {
+      const facing = toRadians(deg);
+      const primary = Math.max(Math.cos(angleDiff(facing, target)), 0);
+      const sharpRssi = -72 + 24 * Math.pow(primary, 6);
+      const refl = Math.max(Math.cos(angleDiff(facing, reflection)), 0);
+      const wideRssi = -72 + 12 * primary + 9 * refl;
+
+      for (let k = 0; k < 6; k++) {
+        sharp.observe(sharpRssi, facing);
+        wide.observe(wideRssi, facing);
+      }
+    }
+
+    const sharpEst = sharp.estimate()!;
+    const wideEst = wide.estimate()!;
+
+    expect(sharpEst.concentration).toBeGreaterThan(wideEst.concentration);
+    expect(sharpEst.sigmaRad).toBeLessThan(wideEst.sigmaRad);
+    expect(sharpEst.significance).toBeGreaterThan(0.5);
+  });
+});
+
+describe('Radar UI Geometry (扇形ウェッジ・外周セクター・360°連続回転)', () => {
+  it('360°境界を跨いでも最短方向へ連続展開し逆回転を防ぐ', () => {
+    expect(unwrapAngleDeg(355, 5)).toBeCloseTo(365, 6);
+    expect(unwrapAngleDeg(5, 355)).toBeCloseTo(-5, 6);
+    expect(unwrapAngleDeg(715, 5)).toBeCloseTo(725, 6);
+  });
+
+  it('コンパス座標の0°が上(12時)、90°が右(3時)に変換され、扇形と外周リングのSVGパスを生成できる', () => {
+    const top = polarToSvg(180, 180, 100, 0);
+    const right = polarToSvg(180, 180, 100, 90);
+    expect(top.x).toBeCloseTo(180, 4);
+    expect(top.y).toBeCloseTo(80, 4);
+    expect(right.x).toBeCloseTo(280, 4);
+    expect(right.y).toBeCloseTo(180, 4);
+
+    const ring = describeSectorRingPath(180, 180, 130, 158, 0, 22.5);
+    const wedge = describeWedgePath(180, 180, 126, 0, 35);
+    expect(ring.startsWith('M ')).toBeTrue();
+    expect(ring.endsWith('Z')).toBeTrue();
+    expect(wedge.startsWith('M 180.00 180.00')).toBeTrue();
+    expect(sectorHeatColor(0)).toContain('hsl(');
+    expect(sectorHeatOpacity(1)).toBeGreaterThan(sectorHeatOpacity(0));
   });
 });
 
@@ -308,5 +368,127 @@ describe('RadarTrackerService (統合ファサード・RFID/BLE対応)', () => {
     expect(snap.remoteObservations).toBe(180);
     // 他リーダー観測はローカル表示を汚さない
     expect(snap.rssiDbm).toBeNull();
+  });
+
+  it('通り過ぎ検知: 強ピーク接近後に方位一定のまま途絶すると overshot になり、振り返りでセクターが自動クリアされる', () => {
+    const service = new RadarTrackerService();
+    service.configure(RFID_UHF_PROFILE);
+
+    const forwardRad = toRadians(40);
+    service.setHeading(forwardRad, 0.0);
+
+    // 接近（-66 dBm → -44 dBm の山型プロファイル）
+    for (let i = 0; i < 4; i++) {
+      service.observe({ dbm: -66, timestampSec: i * 0.4 });
+    }
+    for (let i = 0; i < 4; i++) {
+      service.observe({ dbm: -44, timestampSec: 3.0 + i * 0.25 });
+    }
+
+    // 0.6秒だけの短い抜け（ヌル点想定）ではまだ overshot しない
+    const brief = service.tick(4.35);
+    expect(brief.passBy.state).toBe('armed');
+    expect(brief.status.code).not.toBe('overshot');
+
+    // 方位一定（±30°以内）のまま 2.0秒無受信 → overshot 確定
+    service.setHeading(toRadians(50), 5.0);
+    const over = service.tick(5.8);
+    expect(over.passBy.state).toBe('overshot');
+    expect(over.status.code).toBe('overshot');
+    expect(over.status.tone).toBe('alert');
+    expect(
+      Math.abs(angleDiff(over.passBy.turnBackBearingRad!, toRadians(220)))
+    ).toBeLessThan(toRadians(1));
+
+    // ユーザーが 180° 振り返る → 古いセクターが自動クリアされる
+    service.setHeading(toRadians(220), 6.2);
+    const turned = service.getSnapshot(6.2);
+    expect(turned.passBy.turnBackResets).toBe(1);
+    expect(turned.sectorMeans.every((v) => v === null)).toBeTrue();
+
+    // 振り返った方向で再受信すると overshot が解除され通常追跡へ戻る
+    service.observe({ dbm: -56, timestampSec: 6.5 });
+    const recovered = service.getSnapshot(6.6);
+    expect(recovered.passBy.state).not.toBe('overshot');
+    expect(recovered.status.code).not.toBe('overshot');
+  });
+
+  it('通り過ぎ偽陽性ガード: 遠距離途絶・単発スパイク・端末の横振りでは overshot にならない', () => {
+    // 1) 遠距離(-76 dBm)で途絶 → lost であり overshot ではない
+    const farSvc = new RadarTrackerService();
+    farSvc.configure(RFID_UHF_PROFILE);
+    farSvc.setHeading(0, 0);
+    for (let i = 0; i < 4; i++) {
+      farSvc.observe({ dbm: -76, timestampSec: i * 0.3 });
+    }
+    const farLost = farSvc.tick(8.0);
+    expect(farLost.passBy.state).toBe('none');
+    expect(farLost.status.code).toBe('lost');
+
+    // 2) 単発反射スパイク(-42 dBm 1回のみ) → armed しない
+    const spikeSvc = new RadarTrackerService();
+    spikeSvc.configure(RFID_UHF_PROFILE);
+    spikeSvc.setHeading(0, 0);
+    spikeSvc.observe({ dbm: -70, timestampSec: 0.0 });
+    spikeSvc.observe({ dbm: -70, timestampSec: 0.5 });
+    spikeSvc.observe({ dbm: -42, timestampSec: 3.0 });
+    const afterSpike = spikeSvc.tick(5.0);
+    expect(afterSpike.passBy.state).toBe('none');
+
+    // 3) 強ピーク後に端末を60°横に振った → 通り過ぎではなく意図的回転
+    const turnSvc = new RadarTrackerService();
+    turnSvc.configure(RFID_UHF_PROFILE);
+    turnSvc.setHeading(0, 0);
+    for (let i = 0; i < 3; i++) {
+      turnSvc.observe({ dbm: -66, timestampSec: i * 0.4 });
+    }
+    for (let i = 0; i < 3; i++) {
+      turnSvc.observe({ dbm: -45, timestampSec: 3.0 + i * 0.2 });
+    }
+    turnSvc.setHeading(toRadians(60), 4.0);
+    const afterTurn = turnSvc.tick(5.5);
+    expect(afterTurn.passBy.state).toBe('none');
+  });
+
+  it('統合ステータスが idle / searching / warmer / colder / arrived / lost を一貫判定する', () => {
+    const service = new RadarTrackerService();
+    service.configure(RFID_UHF_PROFILE);
+
+    expect(service.getSnapshot(0).status.code).toBe('idle');
+
+    // 受信直後は searching
+    service.setHeading(0, 0.1);
+    service.observe({ dbm: -68, timestampSec: 0.2 });
+    expect(service.getSnapshot(0.3).status.code).toBe('searching');
+
+    // -70 → -56 へ接近で warmer (tone: hot)
+    for (let i = 0; i < 3; i++) {
+      service.observe({ dbm: -70, timestampSec: 1.0 + i * 0.4 });
+    }
+    for (let i = 0; i < 3; i++) {
+      service.observe({ dbm: -56, timestampSec: 6.5 + i * 0.2 });
+    }
+    const warm = service.getSnapshot(7.2);
+    expect(warm.status.code).toBe('warmer');
+    expect(warm.status.tone).toBe('hot');
+
+    // -56 → -68 へ離反で colder (tone: cold)
+    for (let i = 0; i < 3; i++) {
+      service.observe({ dbm: -68, timestampSec: 12.0 + i * 0.2 });
+    }
+    const cold = service.getSnapshot(12.8);
+    expect(cold.status.code).toBe('colder');
+    expect(cold.status.tone).toBe('cold');
+
+    // 至近距離 (-36 dBm) で arrived
+    for (let i = 0; i < 3; i++) {
+      service.observe({ dbm: -36, timestampSec: 20.0 + i * 0.2 });
+    }
+    expect(service.getSnapshot(20.6).status.code).toBe('arrived');
+
+    // 長時間無受信で lost (tone: warn)
+    const lost = service.getSnapshot(35.0);
+    expect(lost.status.code).toBe('lost');
+    expect(lost.status.tone).toBe('warn');
   });
 });

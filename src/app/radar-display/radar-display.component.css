@@ -1,0 +1,557 @@
+:host {
+  --radar-bg: #0b1120;
+  --radar-surface: #111b2e;
+  --radar-border: rgba(148, 163, 184, 0.18);
+  --radar-grid: rgba(148, 163, 184, 0.2);
+  --radar-unswept-fill: rgba(148, 163, 184, 0.11);
+  --radar-text: #e2e8f0;
+  --radar-muted: #94a3b8;
+  --radar-accent-sharp: #22d3ee;
+  --radar-accent-moderate: #facc15;
+  --radar-accent-wide: #fb923c;
+  --radar-accent-cold: #60a5fa;
+  --radar-accent-alert: #fb7185;
+  display: block;
+}
+
+.radar-card {
+  background: radial-gradient(circle at top, #132038 0%, var(--radar-bg) 72%);
+  border: 1px solid var(--radar-border);
+  border-radius: 20px;
+  color: var(--radar-text);
+  padding: 18px;
+  max-width: 440px;
+  margin: 0 auto;
+  box-shadow: 0 18px 40px rgba(2, 6, 23, 0.55);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease;
+}
+
+/* Status / Tone に応じたカード全体の視覚アクセント */
+.radar-card[data-tone='hot'] {
+  border-color: rgba(74, 222, 128, 0.45);
+  box-shadow: 0 18px 40px rgba(16, 185, 129, 0.16);
+}
+
+.radar-card[data-tone='cold'] {
+  border-color: rgba(96, 165, 250, 0.48);
+  box-shadow: 0 18px 40px rgba(59, 130, 246, 0.18);
+}
+
+.radar-card[data-tone='warn'] {
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+.radar-card[data-tone='alert'] {
+  border-color: rgba(251, 113, 133, 0.62);
+  box-shadow: 0 18px 42px rgba(244, 63, 94, 0.24);
+}
+
+.radar-card--stale .rssi-value {
+  opacity: 0.42;
+}
+
+/* ヘッダー */
+.radar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.radar-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--radar-muted);
+}
+
+.radar-status-pill[data-tone='hot'] {
+  background: rgba(74, 222, 128, 0.16);
+  color: #86efac;
+}
+
+.radar-status-pill[data-tone='warm'] {
+  background: rgba(34, 211, 238, 0.15);
+  color: #67e8f9;
+}
+
+.radar-status-pill[data-tone='cool'] {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.radar-status-pill[data-tone='cold'] {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93c5fd;
+}
+
+.radar-status-pill[data-tone='warn'] {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde047;
+}
+
+.radar-status-pill[data-tone='alert'] {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+  animation: alert-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes alert-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(244, 63, 94, 0);
+  }
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.radar-rssi-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rssi-value {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.rssi-unit {
+  font-size: 12px;
+  color: var(--radar-muted);
+}
+
+.trend-chip {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--radar-muted);
+}
+
+.trend-chip--warmer {
+  color: #4ade80;
+}
+
+.trend-chip--colder {
+  color: #60a5fa;
+}
+
+/* レーダー本体 */
+.radar-stage {
+  position: relative;
+  width: 100%;
+  max-width: 360px;
+  aspect-ratio: 1 / 1;
+  margin: 4px auto 8px;
+}
+
+.heading-pointer {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-bottom: 11px solid #f8fafc;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.8));
+  z-index: 2;
+}
+
+.radar-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.radar-backdrop {
+  fill: rgba(15, 23, 42, 0.72);
+  stroke: rgba(148, 163, 184, 0.16);
+  stroke-width: 1;
+}
+
+.guide-ring {
+  fill: none;
+  stroke: var(--radar-grid);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.guide-axis {
+  stroke: rgba(148, 163, 184, 0.14);
+  stroke-width: 1;
+}
+
+/* 端末回転に追従する盤面（連続角を渡すため360°跨ぎでも逆回転しない） */
+.radar-rose {
+  transform-box: view-box;
+  transform-origin: 180px 180px;
+  transition: transform 0.22s ease-out;
+}
+
+/* 外周セクターヒートマップ */
+.sector-heat-ring {
+  transition: opacity 0.25s ease, filter 0.25s ease;
+}
+
+/* 通り過ぎ時は過去位置のヒートマップであることをディム表示で示す */
+.sector-heat-ring--stale {
+  opacity: 0.32;
+  filter: saturate(0.35);
+}
+
+/* Cold（離反中）時はヒートマップ全体をややクールトーンへシフト */
+.sector-heat-ring--cold {
+  filter: saturate(0.85) hue-rotate(-14deg);
+}
+
+.sector-arc {
+  stroke: rgba(15, 23, 42, 0.75);
+  stroke-width: 1;
+  transition: fill 0.2s ease, fill-opacity 0.2s ease;
+}
+
+.sector-arc--unswept {
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-dasharray: 3 3;
+}
+
+.sector-arc--peak {
+  stroke: #fef08a;
+  stroke-width: 1.6;
+  filter: drop-shadow(0 0 6px rgba(251, 146, 60, 0.65));
+}
+
+.compass-label {
+  fill: var(--radar-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.compass-label--north {
+  fill: #f87171;
+}
+
+/* 扇形ウェッジ（鋭角 ↔ 鈍角 / Cold） */
+.bearing-wedge-group {
+  transform-box: view-box;
+  transform-origin: 180px 180px;
+  transition: transform 0.35s ease-out, opacity 0.25s ease;
+}
+
+.bearing-wedge {
+  stroke-width: 1.4;
+}
+
+.bearing-wedge--sharp {
+  fill: url(#wedgeGradSharp);
+  stroke: rgba(34, 211, 238, 0.68);
+}
+
+.bearing-wedge--moderate {
+  fill: url(#wedgeGradModerate);
+  stroke: rgba(250, 204, 21, 0.62);
+}
+
+.bearing-wedge--wide {
+  fill: url(#wedgeGradWide);
+  stroke: rgba(251, 146, 60, 0.65);
+  stroke-dasharray: 5 4;
+}
+
+.bearing-wedge--cold {
+  fill: url(#wedgeGradCold);
+  stroke: rgba(96, 165, 250, 0.72);
+  stroke-dasharray: 4 3;
+}
+
+.bearing-spine {
+  stroke-width: 2.8;
+  stroke-linecap: round;
+}
+
+.bearing-spine--sharp {
+  stroke: var(--radar-accent-sharp);
+}
+
+.bearing-spine--moderate {
+  stroke: var(--radar-accent-moderate);
+}
+
+.bearing-spine--wide {
+  stroke: var(--radar-accent-wide);
+}
+
+.bearing-spine--cold {
+  stroke: var(--radar-accent-cold);
+}
+
+.bearing-tip--sharp {
+  fill: var(--radar-accent-sharp);
+}
+
+.bearing-tip--moderate {
+  fill: var(--radar-accent-moderate);
+}
+
+.bearing-tip--wide {
+  fill: var(--radar-accent-wide);
+}
+
+.bearing-tip--cold {
+  fill: var(--radar-accent-cold);
+}
+
+/* 通り過ぎ時の背面振り返りガイド（確定矢印ではなく破線の候補ガイド） */
+.turnback-group {
+  transform-box: view-box;
+  transform-origin: 180px 180px;
+  animation: turnback-breathe 1.3s ease-in-out infinite;
+}
+
+.turnback-wedge {
+  fill: url(#turnBackGrad);
+  stroke: rgba(251, 113, 133, 0.78);
+  stroke-width: 1.6;
+  stroke-dasharray: 6 5;
+}
+
+.turnback-spine {
+  stroke: var(--radar-accent-alert);
+  stroke-width: 2.2;
+  stroke-dasharray: 4 4;
+  stroke-linecap: round;
+}
+
+.turnback-icon {
+  fill: #fecdd3;
+  font-size: 20px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+@keyframes turnback-breathe {
+  0%,
+  100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 未確定時の探索スイープ */
+.sweep-rotor {
+  transform-box: view-box;
+  transform-origin: 180px 180px;
+  animation: radar-sweep 2.6s linear infinite;
+}
+
+.sweep-cone {
+  fill: url(#sweepGrad);
+}
+
+@keyframes radar-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 中心パルスマーカー */
+.center-pulse {
+  fill: rgba(56, 189, 248, 0.24);
+  transform-box: view-box;
+  transform-origin: 180px 180px;
+  animation: soft-pulse 1.4s ease-in-out infinite;
+}
+
+.center-core {
+  fill: #38bdf8;
+  stroke: #e0f2fe;
+  stroke-width: 1.5;
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.22);
+  }
+}
+
+/* ステータス連動ガイダンスバー */
+.radar-guidance {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid var(--radar-border);
+  color: #cbd5e1;
+}
+
+.radar-guidance[data-tone='cold'] {
+  background: rgba(30, 58, 138, 0.28);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: #bfdbfe;
+}
+
+.radar-guidance[data-tone='hot'] {
+  background: rgba(6, 78, 59, 0.3);
+  border-color: rgba(74, 222, 128, 0.35);
+  color: #bbf7d0;
+}
+
+.radar-guidance[data-tone='alert'] {
+  background: rgba(136, 19, 55, 0.34);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+}
+
+.radar-guidance[data-tone='warn'] {
+  background: rgba(120, 53, 15, 0.3);
+  border-color: rgba(251, 191, 36, 0.35);
+  color: #fef08a;
+}
+
+/* 凡例 */
+.heat-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--radar-muted);
+  padding: 6px 4px 10px;
+  border-bottom: 1px solid var(--radar-border);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.legend-swatch--unswept {
+  background: var(--radar-unswept-fill);
+  border: 1px dashed rgba(148, 163, 184, 0.45);
+}
+
+.legend-bar-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-gradient {
+  width: 66px;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    hsl(210, 78%, 44%) 0%,
+    hsl(145, 82%, 48%) 35%,
+    hsl(55, 90%, 52%) 70%,
+    hsl(12, 94%, 56%) 100%
+  );
+}
+
+.legend-spread {
+  font-weight: 600;
+  color: var(--radar-text);
+}
+
+/* 診断グリッド */
+.diagnostics-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.metric-box {
+  background: var(--radar-surface);
+  border: 1px solid var(--radar-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.metric-label {
+  font-size: 11px;
+  color: var(--radar-muted);
+}
+
+.metric-value {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.metric-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.metric-bar-fill--confidence {
+  background: #38bdf8;
+}
+
+.metric-bar-fill--concentration {
+  background: #22d3ee;
+}
+
+.metric-bar-fill--coverage {
+  background: #34d399;
+}
+
+.metric-bar-fill--significance {
+  background: #facc15;
+}

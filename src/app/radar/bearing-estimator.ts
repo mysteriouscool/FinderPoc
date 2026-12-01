@@ -173,6 +173,8 @@ export class BearingEstimator {
       sigmaRad,
       confidence,
       coverage,
+      concentration,
+      significance,
       contrastDb,
       samples: this.sampleCount,
     };

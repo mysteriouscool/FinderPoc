@@ -1,0 +1,271 @@
+<section
+  class="radar-card"
+  [class.radar-card--stale]="snapshot && !snapshot.isFresh"
+  [attr.data-status]="statusCode"
+  [attr.data-tone]="statusTone"
+  [attr.data-spread]="wedgeSpreadLevel"
+>
+  <header class="radar-header">
+    <div class="radar-status-pill" [attr.data-tone]="statusTone">
+      <span class="status-dot"></span>
+      <span>{{ statusBadgeText }}</span>
+    </div>
+    <div class="radar-rssi-readout">
+      <span class="rssi-value">
+        {{ snapshot && snapshot.rssiDbm !== null ? (snapshot.rssiDbm | number: '1.0-0') : '--' }}
+      </span>
+      <span class="rssi-unit">dBm</span>
+      <span
+        *ngIf="trendLabel"
+        class="trend-chip"
+        [class.trend-chip--warmer]="snapshot?.trend === 'warmer'"
+        [class.trend-chip--colder]="snapshot?.trend === 'colder'"
+      >
+        {{ trendLabel }}
+      </span>
+    </div>
+  </header>
+
+  <div class="radar-stage">
+    <!-- 端末正面マーカー（常に12時位置に固定） -->
+    <div class="heading-pointer" aria-hidden="true"></div>
+
+    <svg
+      class="radar-svg"
+      [attr.viewBox]="'0 0 ' + viewBoxSize + ' ' + viewBoxSize"
+      role="img"
+      aria-label="RFID 方位レーダーと外周セクターヒートマップ"
+    >
+      <defs>
+        <!-- 確定ウェッジ用グラデーション（鋭角・中角・鈍角・Cold・通り過ぎ背面ガイド） -->
+        <radialGradient id="wedgeGradSharp" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.58" />
+          <stop offset="70%" stop-color="#22d3ee" stop-opacity="0.26" />
+          <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.06" />
+        </radialGradient>
+        <radialGradient id="wedgeGradModerate" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#34d399" stop-opacity="0.50" />
+          <stop offset="70%" stop-color="#facc15" stop-opacity="0.24" />
+          <stop offset="100%" stop-color="#facc15" stop-opacity="0.06" />
+        </radialGradient>
+        <radialGradient id="wedgeGradWide" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#fb923c" stop-opacity="0.46" />
+          <stop offset="70%" stop-color="#f97316" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="#f97316" stop-opacity="0.05" />
+        </radialGradient>
+        <radialGradient id="wedgeGradCold" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#818cf8" stop-opacity="0.46" />
+          <stop offset="70%" stop-color="#60a5fa" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.05" />
+        </radialGradient>
+        <radialGradient id="turnBackGrad" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#fb7185" stop-opacity="0.42" />
+          <stop offset="70%" stop-color="#f43f5e" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.03" />
+        </radialGradient>
+        <radialGradient id="sweepGrad" gradientUnits="userSpaceOnUse" [attr.cx]="cx" [attr.cy]="cy" [attr.r]="wedgeRadius">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.26" />
+          <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+
+      <!-- 背景同心円とクロスヘア（固定） -->
+      <circle [attr.cx]="cx" [attr.cy]="cy" [attr.r]="heatOuterRadius" class="radar-backdrop" />
+      <circle
+        *ngFor="let r of guideRadii"
+        [attr.cx]="cx"
+        [attr.cy]="cy"
+        [attr.r]="r"
+        class="guide-ring"
+      />
+      <line [attr.x1]="cx" [attr.y1]="cy - wedgeRadius" [attr.x2]="cx" [attr.y2]="cy + wedgeRadius" class="guide-axis" />
+      <line [attr.x1]="cx - wedgeRadius" [attr.y1]="cy" [attr.x2]="cx + wedgeRadius" [attr.y2]="cy" class="guide-axis" />
+
+      <!-- 端末の向きと逆回転するレイヤー（常に端末正面が上になる Head-Up 表示） -->
+      <g class="radar-rose" [style.transform]="roseTransform">
+        <!-- 外周セクターヒートマップ（overshot時は過去履歴としてディム表示、colder時はクール調） -->
+        <g
+          class="sector-heat-ring"
+          [class.sector-heat-ring--stale]="isOvershot"
+          [class.sector-heat-ring--cold]="isColdState"
+        >
+          <path
+            *ngFor="let sector of sectorArcs; trackBy: trackBySector"
+            [attr.d]="sector.path"
+            [attr.fill]="sector.fill"
+            [attr.fill-opacity]="sector.fillOpacity"
+            class="sector-arc"
+            [class.sector-arc--unswept]="sector.meanDbm === null"
+            [class.sector-arc--peak]="sector.isPeak && !isOvershot"
+          >
+            <title>{{ sector.label }}</title>
+          </path>
+        </g>
+
+        <!-- 絶対方位モード時のみコンパスラベル表示 -->
+        <g *ngIf="headingIsAbsolute" class="compass-labels">
+          <text
+            *ngFor="let m of cardinalMarks"
+            [attr.x]="cardinalPos(m.deg).x"
+            [attr.y]="cardinalPos(m.deg).y"
+            class="compass-label"
+            [class.compass-label--north]="m.isNorth"
+          >
+            {{ m.label }}
+          </text>
+        </g>
+
+        <!-- 状態①：通り過ぎ疑い（overshot）→ 確定矢印を消し、背面180°に破線の振り返りガイドを表示 -->
+        <g
+          *ngIf="isOvershot; else normalWedgeOrSweep"
+          class="turnback-group"
+          [style.transform]="turnBackTransform"
+        >
+          <path [attr.d]="turnBackGuidePath" class="turnback-wedge" />
+          <line
+            [attr.x1]="cx"
+            [attr.y1]="cy"
+            [attr.x2]="cx"
+            [attr.y2]="cy - wedgeRadius"
+            class="turnback-spine"
+          />
+          <text [attr.x]="cx" [attr.y]="cy - wedgeRadius + 24" class="turnback-icon">↺</text>
+        </g>
+
+        <!-- 状態②：確定ウェッジ または 探索スイープ -->
+        <ng-template #normalWedgeOrSweep>
+          <g
+            *ngIf="isBearingConfident && wedgePath; else searchingSweep"
+            class="bearing-wedge-group"
+            [style.transform]="wedgeTransform"
+            [style.opacity]="wedgeOpacity"
+          >
+            <path
+              [attr.d]="wedgePath"
+              class="bearing-wedge"
+              [class.bearing-wedge--sharp]="!isColdState && wedgeSpreadLevel === 'sharp'"
+              [class.bearing-wedge--moderate]="!isColdState && wedgeSpreadLevel === 'moderate'"
+              [class.bearing-wedge--wide]="!isColdState && wedgeSpreadLevel === 'wide'"
+              [class.bearing-wedge--cold]="isColdState"
+            />
+            <line
+              [attr.x1]="cx"
+              [attr.y1]="cy"
+              [attr.x2]="cx"
+              [attr.y2]="cy - wedgeRadius"
+              class="bearing-spine"
+              [class.bearing-spine--sharp]="!isColdState && wedgeSpreadLevel === 'sharp'"
+              [class.bearing-spine--moderate]="!isColdState && wedgeSpreadLevel === 'moderate'"
+              [class.bearing-spine--wide]="!isColdState && wedgeSpreadLevel === 'wide'"
+              [class.bearing-spine--cold]="isColdState"
+            />
+            <circle
+              [attr.cx]="cx"
+              [attr.cy]="cy - wedgeRadius"
+              r="4.5"
+              class="bearing-tip"
+              [class.bearing-tip--sharp]="!isColdState && wedgeSpreadLevel === 'sharp'"
+              [class.bearing-tip--moderate]="!isColdState && wedgeSpreadLevel === 'moderate'"
+              [class.bearing-tip--wide]="!isColdState && wedgeSpreadLevel === 'wide'"
+              [class.bearing-tip--cold]="isColdState"
+            />
+          </g>
+
+          <ng-template #searchingSweep>
+            <g class="sweep-rotor">
+              <path [attr.d]="sweepConePath" class="sweep-cone" />
+            </g>
+          </ng-template>
+        </ng-template>
+      </g>
+
+      <!-- 中心ユーザーマーカー（近接度に応じたパルス） -->
+      <circle
+        [attr.cx]="cx"
+        [attr.cy]="cy"
+        r="14"
+        class="center-pulse"
+        [style.animationDuration]="pulseDurationSec + 's'"
+      />
+      <circle [attr.cx]="cx" [attr.cy]="cy" r="5" class="center-core" />
+    </svg>
+  </div>
+
+  <!-- ステータス連動ガイダンスバー -->
+  <p class="radar-guidance" [attr.data-tone]="statusTone">
+    {{ guidanceText }}
+  </p>
+
+  <!-- 外周ヒートマップ凡例 -->
+  <div class="heat-legend">
+    <span class="legend-item">
+      <span class="legend-swatch legend-swatch--unswept"></span>未スキャン
+    </span>
+    <div class="legend-bar-wrap">
+      <span>弱</span>
+      <span class="legend-gradient"></span>
+      <span>強</span>
+    </div>
+    <span class="legend-spread">{{ spreadLabel }}</span>
+  </div>
+
+  <!-- Sigma・集中度・信頼度・PassBy の内訳パネル -->
+  <div *ngIf="showDiagnostics" class="diagnostics-grid">
+    <div class="metric-box">
+      <span class="metric-label">扇の開き角 (2σ)</span>
+      <strong class="metric-value">
+        {{ bearing ? (apertureDisplayDeg + '° (±' + sigmaDisplayDeg + '°)') : '--' }}
+      </strong>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">通り過ぎ監視 (passBy)</span>
+      <strong class="metric-value">{{ passByStateLabel }}</strong>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">総合信頼度 (confidence)</span>
+      <strong class="metric-value">
+        {{ bearing ? ((bearing.confidence * 100) | number: '1.0-0') + '%' : '--' }}
+      </strong>
+      <div class="metric-bar">
+        <div
+          class="metric-bar-fill metric-bar-fill--confidence"
+          [style.width.%]="bearing ? bearing.confidence * 100 : 0"
+        ></div>
+      </div>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">集中度 (concentration)</span>
+      <strong class="metric-value">
+        {{ bearing ? ((bearing.concentration * 100) | number: '1.0-0') + '%' : '--' }}
+      </strong>
+      <div class="metric-bar">
+        <div
+          class="metric-bar-fill metric-bar-fill--concentration"
+          [style.width.%]="bearing ? bearing.concentration * 100 : 0"
+        ></div>
+      </div>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">カバレッジ (coverage)</span>
+      <strong class="metric-value">{{ sweptPercent }}%</strong>
+      <div class="metric-bar">
+        <div
+          class="metric-bar-fill metric-bar-fill--coverage"
+          [style.width.%]="sweptPercent"
+        ></div>
+      </div>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">有意性 (significance)</span>
+      <strong class="metric-value">
+        {{ bearing ? ((bearing.significance * 100) | number: '1.0-0') + '%' : '--' }}
+      </strong>
+      <div class="metric-bar">
+        <div
+          class="metric-bar-fill metric-bar-fill--significance"
+          [style.width.%]="bearing ? bearing.significance * 100 : 0"
+        ></div>
+      </div>
+    </div>
+  </div>
+</section>

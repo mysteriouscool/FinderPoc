@@ -1,13 +1,18 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import { BearingEstimator, sectorOf } from './bearing-estimator';
+import { PassByDetector } from './pass-by-detector';
 import {
+  BearingEstimate,
+  DEFAULT_PASS_BY_CONFIG,
   DEFAULT_TRACKER_CONFIG,
+  PassByEstimate,
   PathLossModel,
   Point2,
   ProximityBand,
   ProximityCue,
   RadarSnapshot,
+  RadarStatusInfo,
   RadioProfile,
   RFID_UHF_PROFILE,
   RssiObservation,
@@ -62,6 +67,7 @@ export class RadarTrackerService {
 
   private filter: ParticleFilter;
   private bearing: BearingEstimator;
+  private passBy: PassByDetector;
 
   private pose: UserPose = { position: { x: 0, y: 0 }, headingRad: 0 };
   private trail: TrailPoint[] = [];
@@ -81,6 +87,7 @@ export class RadarTrackerService {
       this.config.bearingSectors,
       this.profile.defaultSigmaDb
     );
+    this.passBy = this.createPassByDetector();
     this.snapshotSubject = new BehaviorSubject<RadarSnapshot>(
       this.getSnapshot(0)
     );
@@ -96,7 +103,14 @@ export class RadarTrackerService {
       ...profile,
       pathLoss: { ...profile.pathLoss },
     };
-    this.config = { ...DEFAULT_TRACKER_CONFIG, ...config };
+    this.config = {
+      ...DEFAULT_TRACKER_CONFIG,
+      ...config,
+      passBy: {
+        ...DEFAULT_PASS_BY_CONFIG,
+        ...(config.passBy ?? {}),
+      },
+    };
     this.pose = { position: { x: 0, y: 0 }, headingRad: 0 };
     this.trail = [];
     this.steps = 0;
@@ -109,6 +123,7 @@ export class RadarTrackerService {
       this.config.bearingSectors,
       this.profile.defaultSigmaDb
     );
+    this.passBy = this.createPassByDetector();
     this.snapshotSubject.next(this.getSnapshot(0));
   }
 
@@ -152,6 +167,9 @@ export class RadarTrackerService {
       headingRad: wrapAngle(headingRad),
     };
     this.pushTrail(timestampSec);
+    if (Number.isFinite(timestampSec)) {
+      this.snapshotSubject.next(this.getSnapshot(timestampSec));
+    }
   }
 
   /** 向いている方向へ1歩進める（デッドレコニング） */
@@ -214,6 +232,16 @@ export class RadarTrackerService {
         priority: obs.priority ?? 0,
       });
       this.bearing.observe(obs.dbm, this.pose.headingRad);
+      const currentTrend = this.computeTrend(obs.timestampSec);
+      const currentBearing = this.bearing.estimate();
+      this.passBy.onObservation(
+        obs.dbm,
+        obs.timestampSec,
+        this.pose.headingRad,
+        currentTrend,
+        currentBearing,
+        this.config.bearingConfidenceThreshold
+      );
     } else {
       this.remoteObservations += 1;
     }
@@ -223,10 +251,21 @@ export class RadarTrackerService {
     return true;
   }
 
+  /**
+   * 定期タイマー（例: 125ms〜200ms 間隔）から呼び出し、
+   * 無受信中の鮮度切れ (`isFresh`) や通り過ぎ (`overshot`) を評価して `snapshot$` を更新する。
+   */
+  tick(nowSec: number): RadarSnapshot {
+    const snap = this.getSnapshot(nowSec);
+    this.snapshotSubject.next(snap);
+    return snap;
+  }
+
   /** 推定データのみリセット（ユーザーの現在位置は維持する） */
   reset(nowSec = 0): void {
     this.filter.reset(this.pose.position);
     this.bearing.clear();
+    this.passBy.reset();
     this.history = [];
     this.remoteObservations = 0;
     this.snapshotSubject.next(this.getSnapshot(nowSec));
@@ -234,6 +273,12 @@ export class RadarTrackerService {
 
   /** 指定時刻 nowSec における最新スナップショットを生成して返す */
   getSnapshot(nowSec: number): RadarSnapshot {
+    // 通り過ぎ検知（経過時間・振り返りによるセクター自動クリア含む）を評価
+    const passByEval = this.passBy.evaluate(nowSec, this.pose.headingRad);
+    if (passByEval.shouldClearBearing) {
+      this.bearing.clear();
+    }
+
     const live = this.medianOfBestPriority(this.config.liveWindowSec, nowSec);
     const newest =
       this.history.length > 0 ? this.history[this.history.length - 1] : null;
@@ -243,34 +288,178 @@ export class RadarTrackerService {
     const rssiDbm = live ? live.medianDbm : null;
     const crudeDistanceM =
       rssiDbm !== null ? estimateDistance(rssiDbm, this.profile.pathLoss) : null;
+    const proximityBand =
+      rssiDbm !== null ? this.classifyProximity(rssiDbm) : null;
+    const trend = this.computeTrend(nowSec);
+    const bearing = this.bearing.estimate();
+    const headingCoverage = this.computeHeadingCoverage();
+    const diverged = this.filter.diverged;
+
+    const status = this.computeStatus({
+      totalSamples: this.history.length,
+      isFresh,
+      ageSec,
+      proximityBand,
+      trend,
+      bearing,
+      headingCoverage,
+      diverged,
+      passBy: passByEval.estimate,
+    });
 
     return {
       timestampSec: nowSec,
       profileName: this.profile.name,
+      status,
+      passBy: passByEval.estimate,
       rssiDbm,
       isFresh,
       ageSec,
       crudeDistanceM,
-      proximityBand: rssiDbm !== null ? this.classifyProximity(rssiDbm) : null,
-      trend: this.computeTrend(nowSec),
+      proximityBand,
+      trend,
       proximityCue:
         isFresh && rssiDbm !== null ? this.computeProximityCue(rssiDbm) : null,
       fix: this.filter.getFix(this.pose.position),
-      bearing: this.bearing.estimate(),
+      bearing,
       sectorMeans: this.bearing.sectorMeans(),
       userPose: this.getUserPose(),
       steps: this.steps,
       distanceWalkedM: this.distanceWalkedM,
-      headingCoverage: this.computeHeadingCoverage(),
+      headingCoverage,
       samplesInWindow: live ? live.count : 0,
       totalSamples: this.history.length,
       observations: this.filter.observations,
       remoteObservations: this.remoteObservations,
-      diverged: this.filter.diverged,
+      diverged,
     };
   }
 
   // ---- 内部計算ヘルパー ----
+
+  private createPassByDetector(): PassByDetector {
+    // デフォルトの強ピークしきい値は profile.nearDbm より 15dB 低い値（RFID=-50dBm, BLE=-60dBm）
+    const defaultNearPeak = this.profile.nearDbm - 15.0;
+    return new PassByDetector(this.config.passBy, defaultNearPeak);
+  }
+
+  /**
+   * 各種推定結果から UI 共通の統合ステータスを決定する。
+   * 優先順位: idle → overshot → diverged → lost → arrived → colder → warmer → locked → searching
+   */
+  private computeStatus(params: {
+    totalSamples: number;
+    isFresh: boolean;
+    ageSec: number | null;
+    proximityBand: ProximityBand | null;
+    trend: SignalTrend;
+    bearing: BearingEstimate | null;
+    headingCoverage: number;
+    diverged: boolean;
+    passBy: PassByEstimate;
+  }): RadarStatusInfo {
+    const {
+      totalSamples,
+      isFresh,
+      ageSec,
+      proximityBand,
+      trend,
+      bearing,
+      headingCoverage,
+      diverged,
+      passBy,
+    } = params;
+
+    if (totalSamples === 0) {
+      return {
+        code: 'idle',
+        tone: 'neutral',
+        label: '信号待機中',
+        guidance: 'タグを探しています。ゆっくり周囲へアンテナを向けてください。',
+      };
+    }
+
+    if (passBy.state === 'overshot') {
+      const turned = passBy.turnBackResets > 0 && bearing === null;
+      return {
+        code: 'overshot',
+        tone: 'alert',
+        label: turned ? '振り返り再スキャン' : '通り過ぎ疑い',
+        guidance: turned
+          ? '背面方向のセクターを初期化しました。ゆっくり振って再捕捉してください。'
+          : '強信号の直後に途絶しました。通り過ぎた可能性があるため後ろを振り返ってください。',
+      };
+    }
+
+    if (diverged) {
+      return {
+        code: 'diverged',
+        tone: 'alert',
+        label: '推定発散',
+        guidance: '観測とモデルが矛盾しています。リセットして計測をやり直してください。',
+      };
+    }
+
+    if (!isFresh) {
+      const age = ageSec !== null ? Math.round(ageSec) : 0;
+      return {
+        code: 'lost',
+        tone: 'warn',
+        label: `無信号 (${age}s)`,
+        guidance: '信号が途絶えました。最後に反応があった方向へゆっくり戻して探してください。',
+      };
+    }
+
+    if (proximityBand === 'arms-reach') {
+      return {
+        code: 'arrived',
+        tone: 'hot',
+        label: '至近距離 (Hot)',
+        guidance: 'すぐ近くにあります。周囲の手元・棚の裏を確認してください。',
+      };
+    }
+
+    if (trend === 'colder') {
+      return {
+        code: 'colder',
+        tone: 'cold',
+        label: '離反中 (Cold)',
+        guidance: '電波が弱まっています。進行方向を見直すか一度立ち止まって見回してください。',
+      };
+    }
+
+    if (trend === 'warmer') {
+      return {
+        code: 'warmer',
+        tone: 'hot',
+        label: '接近中 (Hot)',
+        guidance: '電波が強まっています。そのまま方向を維持して近づいてください。',
+      };
+    }
+
+    if (
+      bearing !== null &&
+      bearing.confidence >= this.config.bearingConfidenceThreshold
+    ) {
+      const sigmaDeg = Math.round((bearing.sigmaRad * 180) / Math.PI);
+      return {
+        code: 'locked',
+        tone: 'warm',
+        label: `方位捕捉 ±${sigmaDeg}°`,
+        guidance: '扇の中心方向へ進みながら強弱の変化を確認してください。',
+      };
+    }
+
+    const swept = Math.round(
+      clamp(bearing?.coverage ?? headingCoverage, 0, 1) * 100
+    );
+    return {
+      code: 'searching',
+      tone: 'cool',
+      label: `周囲スキャン中 (${swept}%)`,
+      guidance: '外周の暗い未探索方向へゆっくり回転して方位を絞り込んでください。',
+    };
+  }
 
   private createFilter(): ParticleFilter {
     return new ParticleFilter(

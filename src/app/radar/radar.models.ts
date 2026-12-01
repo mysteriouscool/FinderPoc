@@ -146,12 +146,16 @@ export interface ConfidenceEllipse {
 export interface BearingEstimate {
   /** 推定方位（ラジアン、北=0、時計回り正） */
   bearingRad: number;
-  /** 角度の標準偏差（1σ）[rad]（最小でも半セクター幅） */
+  /** 角度の標準偏差（1σ）[rad]（最小でも半セクター幅。扇形の半角に直結） */
   sigmaRad: number;
   /** 信頼度 0..1（coverage × concentration × significance の積。0.3未満は未確定扱い推奨） */
   confidence: number;
   /** 全セクターのうち観測済みセクターの割合 0..1 */
   coverage: number;
+  /** 集中度（円統計の合成ベクトル長 R）0..1。高いほど鋭角、低いほど鈍角になる */
+  concentration: number;
+  /** 統計的有意性 0..1（ピーク超過量がノイズ標準誤差をどれだけ上回っているか） */
+  significance: number;
   /** ピークと平均の差 [dB] */
   contrastDb: number;
   /** 累計サンプル数 */
@@ -184,6 +188,94 @@ export type ProximityBand = 'arms-reach' | 'near' | 'mid' | 'far' | 'very-far';
 /** 信号強度の変化トレンド */
 export type SignalTrend = 'warmer' | 'colder' | 'steady' | 'unknown';
 
+/** 通り過ぎ（オーバーシュート）検知ステート */
+export type PassByState = 'none' | 'armed' | 'overshot';
+
+/** 通り過ぎ検知のパラメータ */
+export interface PassByConfig {
+  /** 通り過ぎ判定の前提となる直前ピーク強度しきい値 [dBm]（省略時は profile.nearDbm - 15） */
+  nearPeakDbm?: number;
+  /** ピークとみなすために必要な強RSSIサンプル数（単発反射スパイク除外） */
+  minPeakSamples: number;
+  /** 接近上昇（山型プロファイル）とみなす最小上昇幅 [dB] */
+  minRiseDb: number;
+  /** 直前ピークを記憶しておく有効時間 [s] */
+  peakMemorySec: number;
+  /** 未受信または急落がこの秒数連続したら通り過ぎ確定（ヌル点・一瞬抜け除外）[s] */
+  dropoutHoldSec: number;
+  /** 途絶ではなく急落した場合のしきい値 [dB]（ピーク比でこれ以上低下が継続） */
+  suddenDropDb: number;
+  /** 「角度一定」とみなす最大許容方位ブレ [rad]（デフォルト30°） */
+  maxHeadingDriftRad: number;
+  /** 通り過ぎ確定後、この角度以上振り返ったらセクターを自動クリア [rad]（デフォルト100°） */
+  turnBackResetRad: number;
+  /** 方位確定済みの場合に「正面進行」とみなす推定方位との最大差 [rad]（デフォルト55°） */
+  maxForwardBearingDiffRad: number;
+}
+
+export const DEFAULT_PASS_BY_CONFIG: PassByConfig = {
+  minPeakSamples: 2,
+  minRiseDb: 5.0,
+  peakMemorySec: 6.0,
+  dropoutHoldSec: 1.5,
+  suddenDropDb: 16.0,
+  maxHeadingDriftRad: (30 * Math.PI) / 180,
+  turnBackResetRad: (100 * Math.PI) / 180,
+  maxForwardBearingDiffRad: (55 * Math.PI) / 180,
+};
+
+/** 通り過ぎ（オーバーシュート）推定結果 */
+export interface PassByEstimate {
+  state: PassByState;
+  /** 最後に強ピークを観測した時刻 [s] */
+  peakTimestampSec: number | null;
+  /** 強ピーク時の代表RSSI [dBm] */
+  peakRssiDbm: number | null;
+  /** 強ピーク時に向いていた端末方位 [rad] */
+  peakHeadingRad: number | null;
+  /** 振り返りガイド用の背面方位 (peakHeadingRad + π) [rad]。overshot 時のみ非 null */
+  turnBackBearingRad: number | null;
+  /** ピーク以降の方位最大ブレ幅 [rad] */
+  headingDriftRad: number;
+  /** 途絶／急落が継続している秒数 [s] */
+  dropDurationSec: number;
+  /** 振り返り検知で方位セクターを自動リセットした累計回数 */
+  turnBackResets: number;
+}
+
+/**
+ * UI 全体（バッジ・扇形ウェッジ・外周ヒートマップ・ガイド文）で共通利用できる
+ * 統合ステータスコード。
+ */
+export type RadarStatusCode =
+  | 'idle'
+  | 'lost'
+  | 'overshot'
+  | 'diverged'
+  | 'arrived'
+  | 'warmer'
+  | 'colder'
+  | 'locked'
+  | 'searching';
+
+/** 温度感・視覚トーン（CSS data-tone での配色統一用） */
+export type RadarTone =
+  | 'neutral'
+  | 'hot'
+  | 'warm'
+  | 'cool'
+  | 'cold'
+  | 'warn'
+  | 'alert';
+
+/** UI 表示用の統合ステータス情報 */
+export interface RadarStatusInfo {
+  code: RadarStatusCode;
+  tone: RadarTone;
+  label: string;
+  guidance: string;
+}
+
 /** 音・振動フィードバック用のガイガーカウンター指標（無信号時は null） */
 export interface ProximityCue {
   /** クリック間隔 [ms]（近いほど短い、下限60msでリズムを維持） */
@@ -210,6 +302,10 @@ export interface TrackerConfig {
   trendThresholdDb: number;
   /** 履歴保持時間 [s] */
   historySec: number;
+  /** 方位確定とみなす confidence しきい値（デフォルト 0.30） */
+  bearingConfidenceThreshold: number;
+  /** 通り過ぎ検知パラメータ */
+  passBy: PassByConfig;
   /** 乱数シード（テスト再現用） */
   seed: number;
 }
@@ -222,16 +318,22 @@ export const DEFAULT_TRACKER_CONFIG: TrackerConfig = {
   trendWindowSec: 12.0,
   trendThresholdDb: 3.0,
   historySec: 300.0,
+  bearingConfidenceThreshold: 0.3,
+  passBy: { ...DEFAULT_PASS_BY_CONFIG },
   seed: 0x5f1d9e2b,
 };
 
 /**
  * UIや呼び出し元へ渡す不変スナップショット。
- * すべての表示値（RSSI・距離・方位・位置・トレンド）を同一時刻の1オブジェクトに集約する。
+ * すべての表示値（RSSI・距離・方位・位置・トレンド・統合ステータス）を同一時刻の1オブジェクトに集約する。
  */
 export interface RadarSnapshot {
   timestampSec: number;
   profileName: string;
+  /** UI 全体（バッジ・扇形・ヒートマップ・ガイダンス）を統一駆動する統合ステータス */
+  status: RadarStatusInfo;
+  /** 通り過ぎ（オーバーシュート）検知状態 */
+  passBy: PassByEstimate;
   /** 直近ウィンドウの中央値RSSI [dBm]（外れ値に強い） */
   rssiDbm: number | null;
   /** 信号が鮮度内か。false のときは「無信号」扱い（遠距離と混同しない） */
